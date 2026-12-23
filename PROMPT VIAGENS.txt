@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meu Roteiro</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  body{margin:0;font-family:system-ui,sans-serif;background:#f2f4f7}
+  header{background:#0b6e75;color:#fff;padding:12px}
+  #mapa{height:45vh}
+  section{background:#fff;margin:10px;padding:12px;border-radius:10px}
+  input,select,textarea,button{font-size:16px;padding:9px;margin:4px 0;box-sizing:border-box;border:1px solid #ccc;border-radius:8px}
+  input:not([type=checkbox]):not([type=file]),select,textarea{width:100%}
+  button{background:#0b6e75;color:#fff;border:0}
+  img{width:80px;height:80px;object-fit:cover;border-radius:6px;margin:3px}
+  .feito h3{text-decoration:line-through;color:#888}
+</style>
+</head>
+<body>
+<header><b>🧳 Meu Roteiro</b><div id="resumo"></div></header>
+<div id="mapa"></div>
+
+<section>
+  <input id="viagem" placeholder="Nome da viagem">
+  <select id="filtro"></select>
+  <button id="gps">📍 Acompanhar minha posição</button>
+  <div id="status"></div>
+</section>
+
+<section>
+  <b>Adicionar local</b>
+  <input id="busca" placeholder="Ex.: Cristo Redentor, Rio de Janeiro">
+  <button id="buscar">🔎 Buscar no mapa</button>
+  <button id="perto">⭐ Atrações perto do centro do mapa</button>
+  <div id="sugestoes"></div>
+  <small>Você também pode tocar no mapa para marcar um ponto.</small>
+  <input id="nome" placeholder="Nome do local">
+  <input id="data" type="date">
+  <input id="hora" type="time">
+  <input id="custo" type="number" min="0" step="0.01" placeholder="Custo estimado (R$)">
+  <textarea id="nota" placeholder="Anotações: ingresso, endereço, reserva..."></textarea>
+  <button id="salvar">➕ Adicionar ao roteiro</button>
+</section>
+
+<div id="lista"></div>
+
+<section>
+  <button id="exportar">💾 Salvar cópia</button>
+  <label>Restaurar cópia: <input id="importar" type="file" accept=".json"></label>
+</section>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+let dados = {viagem:'', locais:[]}, ponto = null, eu = null, marcaEu = null, db;
+
+const mapa = L.map('mapa').setView([-14.2, -51.9], 4);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  {attribution:'© OpenStreetMap', maxZoom:19}).addTo(mapa);
+const camada = L.layerGroup().addTo(mapa);
+let marcaNova = null;
+
+function escolher(lat, lon, nome) {
+  ponto = {lat:+lat, lon:+lon};
+  if (nome) $('nome').value = nome;
+  if (marcaNova) marcaNova.remove();
+  marcaNova = L.circleMarker([ponto.lat, ponto.lon], {color:'red'}).addTo(mapa);
+}
+mapa.on('click', e => escolher(e.latlng.lat, e.latlng.lng));
+
+// Armazenamento no próprio celular
+const abrir = indexedDB.open('roteiro', 1);
+abrir.onupgradeneeded = () => abrir.result.createObjectStore('s');
+abrir.onsuccess = () => {
+  db = abrir.result;
+  const r = db.transaction('s').objectStore('s').get('dados');
+  r.onsuccess = () => { if (r.result) dados = r.result; $('viagem').value = dados.viagem; desenhar(true); };
+};
+function gravar() {
+  const t = db.transaction('s', 'readwrite');
+  t.objectStore('s').put(dados, 'dados');
+  t.onabort = () => alert('Não foi possível salvar. Verifique o espaço do aparelho.');
+}
+
+const dataBR = d => d ? d.split('-').reverse().join('/') : 'Sem data';
+function km(a, b) {
+  return mapa.distance([a.lat, a.lon], [b.lat, b.lon]) / 1000;
+}
+
+function desenhar(ajustar) {
+  dados.locais.sort((a,b) => (a.data + a.hora).localeCompare(b.data + b.hora));
+  const dias = [...new Set(dados.locais.map(l => l.data))];
+  const atual = $('filtro').value;
+  $('filtro').innerHTML = '<option value="todos">Todos os dias</option>' +
+    dias.map(d => `<option value="${esc(d)}">${esc(dataBR(d))}</option>`).join('');
+  $('filtro').value = dias.includes(atual) ? atual : 'todos';
+
+  const vis = dados.locais.filter(l => $('filtro').value === 'todos' || l.data === $('filtro').value);
+  camada.clearLayers();
+  vis.forEach((l,i) => L.marker([l.lat, l.lon]).bindPopup(`${i+1}. ${esc(l.nome)}`).addTo(camada));
+  const linha = vis.map(l => [l.lat, l.lon]);
+  if (linha.length > 1) L.polyline(linha, {dashArray:'6'}).addTo(camada);
+  if (ajustar && linha.length) mapa.fitBounds(linha, {padding:[30,30], maxZoom:15});
+
+  $('lista').innerHTML = vis.map((l,i) => `
+    <section class="${l.feito ? 'feito' : ''}" data-id="${Number(l.id)}">
+      <h3>${i+1}. ${esc(l.nome)}</h3>
+      <div>📅 ${esc(dataBR(l.data))} ${esc(l.hora)} · R$ ${Number(l.custo).toFixed(2)}
+        ${eu ? `· ${km(eu,l).toFixed(1)} km em linha reta` : ''}</div>
+      <p>${esc(l.nota)}</p>
+      <label><input type="checkbox" class="visto" ${l.feito ? 'checked' : ''}> Já visitei</label><br>
+      <a href="https://www.google.com/maps/dir/?api=1&destination=${Number(l.lat)},${Number(l.lon)}" target="_blank">🧭 Como chegar</a><br>
+      <label>📷 Adicionar foto <input type="file" class="foto" accept="image/*"></label><br>
+      ${l.fotos.map(f => `<img src="${esc(f)}" alt="Foto do local">`).join('')}<br>
+      <button class="apagar">Excluir</button>
+    </section>`).join('');
+
+  const total = dados.locais.reduce((s,l) => s + Number(l.custo), 0);
+  const feitos = dados.locais.filter(l => l.feito).length;
+  $('resumo').textContent = `${feitos}/${dados.locais.length} visitados · Total R$ ${total.toFixed(2)}`;
+}
+
+$('viagem').onchange = e => { dados.viagem = e.target.value; gravar(); };
+$('filtro').onchange = () => desenhar(true);
+
+$('salvar').onclick = () => {
+  const nome = $('nome').value.trim();
+  if (!nome || !ponto) return alert('Informe o nome e marque o local no mapa.');
+  dados.locais.push({id:Date.now(), nome, data:$('data').value, hora:$('hora').value,
+    custo:+$('custo').value || 0, nota:$('nota').value, ...ponto, feito:false, fotos:[]});
+  ['nome','custo','nota','hora','busca'].forEach(i => $(i).value = '');
+  ponto = null; marcaNova.remove();
+  gravar(); desenhar(true);
+};
+
+function sugerir(itens) {
+  $('sugestoes').innerHTML = itens.length ? '' : 'Nada encontrado.';
+  itens.forEach(x => {
+    const b = document.createElement('button');
+    b.textContent = x.nome;
+    b.onclick = () => { escolher(x.lat, x.lon, x.nome); mapa.setView([x.lat, x.lon], 16); };
+    $('sugestoes').append(b, ' ');
+  });
+}
+
+$('buscar').onclick = async () => {
+  try {
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q=' +
+      encodeURIComponent($('busca').value));
+    sugerir((await r.json()).map(x => ({nome:x.display_name, lat:x.lat, lon:x.lon})));
+  } catch { alert('Falha na busca. Verifique a internet.'); }
+};
+
+$('perto').onclick = async () => {
+  if (mapa.getZoom() < 10) return alert('Aproxime o mapa da cidade primeiro.');
+  const c = mapa.getCenter().wrap();
+  try {
+    const r = await fetch('https://pt.wikipedia.org/w/api.php?action=query&list=geosearch&format=json&origin=*' +
+      `&gsradius=10000&gslimit=20&gscoord=${c.lat}%7C${c.lng}`);
+    sugerir((await r.json()).query.geosearch.map(x => ({nome:x.title, lat:x.lat, lon:x.lon})));
+  } catch { alert('Falha na busca. Verifique a internet.'); }
+};
+
+$('lista').onclick = e => {
+  if (!e.target.classList.contains('apagar') || !confirm('Excluir este local e as fotos?')) return;
+  const id = +e.target.closest('section').dataset.id;
+  dados.locais = dados.locais.filter(l => l.id !== id);
+  gravar(); desenhar();
+};
+
+$('lista').onchange = async e => {
+  const id = +e.target.closest('section').dataset.id;
+  const local = dados.locais.find(l => l.id === id);
+  if (e.target.classList.contains('visto')) local.feito = e.target.checked;
+  if (e.target.classList.contains('foto') && e.target.files[0]) {
+    const img = await createImageBitmap(e.target.files[0]);
+    const k = Math.min(1, 1200 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = img.width * k; c.height = img.height * k;
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    local.fotos.push(c.toDataURL('image/jpeg', 0.8));
+  }
+  gravar(); desenhar();
+};
+
+$('gps').onclick = () => {
+  $('gps').disabled = true;
+  let primeira = true;
+  navigator.geolocation.watchPosition(p => {
+    eu = {lat:p.coords.latitude, lon:p.coords.longitude};
+    if (marcaEu) marcaEu.setLatLng([eu.lat, eu.lon]);
+    else marcaEu = L.circleMarker([eu.lat, eu.lon], {color:'green', radius:9}).addTo(mapa);
+    if (primeira) { mapa.setView([eu.lat, eu.lon], 14); primeira = false; desenhar(); }
+    const prox = dados.locais.filter(l => !l.feito &&
+      ($('filtro').value === 'todos' || l.data === $('filtro').value))[0];
+    $('status').textContent = prox ? `Próximo: ${prox.nome} (${km(eu,prox).toFixed(1)} km)` : 'Sem locais pendentes.';
+  }, () => { $('status').textContent = 'Não foi possível obter a localização.'; $('gps').disabled = false; },
+  {enableHighAccuracy:true});
+};
+
+$('exportar').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(dados)], {type:'application/json'}));
+  a.download = 'meu-roteiro.json';
+  a.click();
+};
+
+$('importar').onchange = async e => {
+  try {
+    const n = JSON.parse(await e.target.files[0].text());
+    if (!confirm('Substituir o roteiro atual?')) return;
+    dados = {viagem:String(n.viagem || ''), locais:n.locais.map(l => ({...l,
+      id:Number(l.id), data:String(l.data || ''), hora:String(l.hora || ''),
+      lat:Number(l.lat), lon:Number(l.lon), custo:Number(l.custo) || 0,
+      fotos:(l.fotos || []).filter(f => String(f).startsWith('data:image/'))}))};
+    $('viagem').value = dados.viagem;
+    gravar(); desenhar(true);
+  } catch { alert('Arquivo inválido.'); }
+};
+</script>
+</body>
+</html>
